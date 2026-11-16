@@ -3310,7 +3310,6 @@ dependencies = [
  "moxcms",
  "num-traits",
  "png 0.18.0",
- "qoi",
  "ravif",
  "rayon",
  "tiff",
@@ -5003,15 +5002,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a3cbdf373972bf78df4d3b518d07003938e2c7d1fb5891e55f9cb6df57009d84"
 dependencies = [
  "num-traits",
-]
-
-[[package]]
-name = "qoi"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
-dependencies = [
- "bytemuck",
 ]
 
 [[package]]
@@ -8407,7 +8397,7 @@ checksum = "bec9e4a500ca8864c5b47b8b482a73d62e4237670e5b5f1d6b9e3cae50f28f2b"
 [[package]]
 name = "xim-ctext"
 version = "0.3.0"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+source = "git+https://github.com/ryanravn/xim-rs?rev=f281f41a82a2e106abfe0709be49b28dab2e5d3d#f281f41a82a2e106abfe0709be49b28dab2e5d3d"
 dependencies = [
  "encoding_rs",
 ]
@@ -8415,7 +8405,7 @@ dependencies = [
 [[package]]
 name = "xim-parser"
 version = "0.2.1"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+source = "git+https://github.com/ryanravn/xim-rs?rev=f281f41a82a2e106abfe0709be49b28dab2e5d3d#f281f41a82a2e106abfe0709be49b28dab2e5d3d"
 dependencies = [
  "bitflags 2.10.0",
 ]
@@ -8697,7 +8687,7 @@ dependencies = [
 [[package]]
 name = "zed-xim"
 version = "0.4.0-zed"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+source = "git+https://github.com/ryanravn/xim-rs?rev=f281f41a82a2e106abfe0709be49b28dab2e5d3d#f281f41a82a2e106abfe0709be49b28dab2e5d3d"
 dependencies = [
  "ahash",
  "hashbrown 0.14.5",
