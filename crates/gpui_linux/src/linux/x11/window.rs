@@ -58,6 +58,7 @@ x11rb::atom_manager! {
         WM_DELETE_WINDOW,
         WM_CHANGE_STATE,
         WM_TRANSIENT_FOR,
+        XIM_SERVERS,
         _NET_WM_PID,
         _NET_WM_NAME,
         _NET_WM_ICON,

@@ -128,7 +128,7 @@ x11rb = { version = "0.13.1", features = [
     "dri3",
 ], optional = true }
 # WARNING: If you change this, you must also publish a new version of zed-xim to crates.io
-xim = { git = "https://github.com/ryanravn/xim-rs", rev = "f281f41a82a2e106abfe0709be49b28dab2e5d3d", features = [
+xim = { git = "https://github.com/ryanravn/xim-rs", rev = "4a0542c1613717da557db5a26017a93775201c4a", features = [
     "x11rb-xcb",
     "x11rb-client",
 ], package = "zed-xim", version = "0.4.0-zed", optional = true }

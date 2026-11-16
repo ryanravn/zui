@@ -8397,7 +8397,7 @@ checksum = "bec9e4a500ca8864c5b47b8b482a73d62e4237670e5b5f1d6b9e3cae50f28f2b"
 [[package]]
 name = "xim-ctext"
 version = "0.3.0"
-source = "git+https://github.com/ryanravn/xim-rs?rev=f281f41a82a2e106abfe0709be49b28dab2e5d3d#f281f41a82a2e106abfe0709be49b28dab2e5d3d"
+source = "git+https://github.com/ryanravn/xim-rs?rev=4a0542c1613717da557db5a26017a93775201c4a#4a0542c1613717da557db5a26017a93775201c4a"
 dependencies = [
  "encoding_rs",
 ]
@@ -8405,7 +8405,7 @@ dependencies = [
 [[package]]
 name = "xim-parser"
 version = "0.2.1"
-source = "git+https://github.com/ryanravn/xim-rs?rev=f281f41a82a2e106abfe0709be49b28dab2e5d3d#f281f41a82a2e106abfe0709be49b28dab2e5d3d"
+source = "git+https://github.com/ryanravn/xim-rs?rev=4a0542c1613717da557db5a26017a93775201c4a#4a0542c1613717da557db5a26017a93775201c4a"
 dependencies = [
  "bitflags 2.10.0",
 ]
@@ -8687,7 +8687,7 @@ dependencies = [
 [[package]]
 name = "zed-xim"
 version = "0.4.0-zed"
-source = "git+https://github.com/ryanravn/xim-rs?rev=f281f41a82a2e106abfe0709be49b28dab2e5d3d#f281f41a82a2e106abfe0709be49b28dab2e5d3d"
+source = "git+https://github.com/ryanravn/xim-rs?rev=4a0542c1613717da557db5a26017a93775201c4a#4a0542c1613717da557db5a26017a93775201c4a"
 dependencies = [
  "ahash",
  "hashbrown 0.14.5",

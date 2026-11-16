@@ -262,7 +262,7 @@ impl X11ClientStatePtr {
             return;
         };
         let mut state = client.0.borrow_mut();
-        if state.composing || state.ximc.is_none() {
+        if state.composing || !state.xim_connected() {
             return;
         }
 
@@ -455,12 +455,16 @@ impl X11Client {
 
         let xcb_connection = Rc::new(xcb_connection);
 
-        let ximc = X11rbClient::init(Rc::clone(&xcb_connection), x_root_index, None).ok();
-        let xim_handler = if ximc.is_some() {
-            Some(XimHandler::new())
-        } else {
-            None
-        };
+        // An input method's server announces itself by changing XIM_SERVERS on the root window,
+        // which is the moment to connect to one that was not running or has restarted.
+        check_reply(
+            || "Failed to watch for input method servers",
+            xcb_connection.change_window_attributes(
+                xcb_connection.setup().roots[x_root_index].root,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            ),
+        )
+        .log_err();
 
         // Safety: Safe if xcb::Connection always returns a valid fd
         let fd = unsafe { FdWrapper::new(Rc::clone(&xcb_connection)) };
@@ -525,7 +529,7 @@ impl X11Client {
 
         xcb_flush(&xcb_connection);
 
-        Ok(X11Client(Rc::new(RefCell::new(X11ClientState {
+        let mut state = X11ClientState {
             modifiers: Modifiers::default(),
             capslock: Capslock::default(),
             last_modifiers_changed_event: Modifiers::default(),
@@ -554,8 +558,8 @@ impl X11Client {
             keyboard_focused_window: None,
             xkb: xkb_state,
             keyboard_layout,
-            ximc,
-            xim_handler,
+            ximc: None,
+            xim_handler: None,
 
             compose_state,
             pre_edit_text: None,
@@ -575,7 +579,9 @@ impl X11Client {
             clipboard,
             clipboard_item: None,
             xdnd_state: Xdnd::default(),
-        }))))
+        };
+        state.connect_xim();
+        Ok(X11Client(Rc::new(RefCell::new(state))))
     }
 
     pub fn process_x11_events(
@@ -717,13 +723,18 @@ impl X11Client {
                         }
                     }
                     Err(err) => {
-                        // this might happen when xim server crashes on one of the events
-                        // we do lose 1-2 keys when crash happens since there is no reliable way to get that info
-                        // luckily, x11 sends us window not found error when xim server crashes upon further key press
-                        // hence we fall back to handle_event
+                        // Keys go to windows as they are until a connection has an input context
+                        // again. One that worked is made again at once, since its server may still
+                        // be there; one that never did waits for the server to announce itself,
+                        // or a server refusing it would be asked again and again.
                         log::error!("XIMClientError: {}", err);
                         let mut state = self.0.borrow_mut();
-                        state.take_xim();
+                        if xim_connected {
+                            state.connect_xim();
+                        } else {
+                            state.ximc = None;
+                            state.xim_handler = None;
+                        }
                         drop(state);
                         self.handle_event(event);
                     }
@@ -735,7 +746,7 @@ impl X11Client {
 
     pub fn enable_ime(&self) {
         let mut state = self.0.borrow_mut();
-        if !state.has_xim() {
+        if !state.xim_connected() {
             return;
         }
 
@@ -780,6 +791,9 @@ impl X11Client {
     pub fn reset_ime(&self) {
         let mut state = self.0.borrow_mut();
         state.composing = false;
+        if !state.xim_connected() {
+            return;
+        }
         if let Some(mut ximc) = state.ximc.take() {
             if let Some(xim_handler) = state.xim_handler.as_ref() {
                 ximc.reset_ic(xim_handler.im_id, xim_handler.ic_id).ok();
@@ -967,6 +981,16 @@ impl X11Client {
                     .log_err();
             }
             Event::PropertyNotify(event) => {
+                let mut state = self.0.borrow_mut();
+                if event.atom == state.atoms.XIM_SERVERS {
+                    // The connected server's exit is heard as its window going away, so while
+                    // connected this is another server's.
+                    if !state.xim_connected() {
+                        state.connect_xim();
+                    }
+                    return Some(());
+                }
+                drop(state);
                 let window = self.get_window(event.window)?;
                 window
                     .property_notify(event)
@@ -1886,6 +1910,29 @@ impl LinuxClient for X11Client {
 impl X11ClientState {
     fn has_xim(&self) -> bool {
         self.ximc.is_some() && self.xim_handler.is_some()
+    }
+
+    /// Whether XIM has an input context. A request about one before then is answered with an
+    /// error, which would end the connection.
+    fn xim_connected(&self) -> bool {
+        self.ximc.is_some()
+            && self
+                .xim_handler
+                .as_ref()
+                .is_some_and(|xim_handler| xim_handler.connected)
+    }
+
+    /// Replaces any XIM connection with a new one, if the input method's server is running.
+    fn connect_xim(&mut self) {
+        self.ximc = None;
+        self.xim_handler = None;
+        match X11rbClient::init(Rc::clone(&self.xcb_connection), self.x_root_index, None) {
+            Ok(ximc) => {
+                let window = self.keyboard_focused_window.unwrap_or_default();
+                self.restore_xim(ximc, XimHandler::new(window));
+            }
+            Err(err) => log::info!("No input method connected: {err}"),
+        }
     }
 
     fn take_xim(&mut self) -> Option<(X11rbClient<Rc<XCBConnection>>, XimHandler)> {

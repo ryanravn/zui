@@ -18,12 +18,12 @@ pub struct XimHandler {
 }
 
 impl XimHandler {
-    pub fn new() -> Self {
+    pub fn new(window: xproto::Window) -> Self {
         Self {
             im_id: Default::default(),
             ic_id: Default::default(),
             connected: false,
-            window: Default::default(),
+            window,
             last_callback_event: None,
         }
     }
