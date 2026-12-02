@@ -4253,6 +4253,41 @@ mod tests {
         assert_eq!(stateful_width.get(), px(10.));
     }
 
+    struct NamedClickView;
+
+    impl Render for NamedClickView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().id("toolbar").size_full().child(
+                div()
+                    .id(SharedString::from(String::from("notes/a.md")))
+                    .size(px(50.))
+                    .child(div().id("open").size_full().on_click(|_, _, _| {})),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_is_reported_by_the_names_written_in_the_source(cx: &mut TestAppContext) {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        cx.update({
+            let heard = heard.clone();
+            |cx| {
+                cx.on_interaction(move |interaction, names| {
+                    heard.borrow_mut().push((interaction, names.to_vec()))
+                })
+            }
+        });
+        let window = cx.add_window(|_, _| NamedClickView);
+        let mut cx = crate::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.simulate_click(point(px(10.), px(10.)), crate::Modifiers::none());
+
+        assert_eq!(
+            *heard.borrow(),
+            vec![(Interaction::Click, vec!["toolbar", "open"])]
+        );
+    }
+
     struct TestTooltipView;
 
     impl Render for TestTooltipView {
