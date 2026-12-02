@@ -673,6 +673,17 @@ impl GpuiMode {
     }
 }
 
+/// What a pointer or a key did to an element. See [`App::on_interaction`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interaction {
+    /// A click, by mouse or by keyboard.
+    Click,
+    /// A drag began.
+    Drag,
+    /// Something dragged was dropped where it is taken.
+    Drop,
+}
+
 /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
 /// Other [Context] derefs to this type.
 /// You need a reference to an `App` to access the state of a [Entity].
@@ -683,6 +694,7 @@ pub struct App {
 
     pub(crate) actions: Rc<ActionRegistry>,
     pub(crate) active_drag: Option<AnyDrag>,
+    pub(crate) interaction_listener: Option<Rc<dyn Fn(Interaction, &[&'static str])>>,
     pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
     pub(crate) entities: EntityMap,
@@ -797,6 +809,7 @@ impl App {
                 flushing_effects: false,
                 pending_updates: 0,
                 active_drag: None,
+                interaction_listener: None,
                 background_executor,
                 foreground_executor,
                 svg_renderer: SvgRenderer::new(asset_source.clone()),
@@ -2408,6 +2421,25 @@ impl App {
 
             self.global_action_listeners
                 .insert(action.as_any().type_id(), global_listeners);
+        }
+    }
+
+    /// Hear every click, drag start and drop an element's own listeners are about to hear, with
+    /// the names along the element's id path that were written in the source.
+    pub fn on_interaction(&mut self, listener: impl Fn(Interaction, &[&'static str]) + 'static) {
+        self.interaction_listener = Some(Rc::new(listener));
+    }
+
+    pub(crate) fn interacted(
+        &self,
+        interaction: Interaction,
+        element: Option<&crate::GlobalElementId>,
+    ) {
+        if let Some(listener) = &self.interaction_listener {
+            let names = element
+                .map(crate::GlobalElementId::static_names)
+                .unwrap_or_default();
+            listener(interaction, &names);
         }
     }
 

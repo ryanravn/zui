@@ -36,6 +36,42 @@ impl SharedString {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The text, when this was made by [`Self::new_static`] and so was written in the source.
+    ///
+    /// A [`SmolStr`] is inline, static or on the heap and says only whether it is on the heap,
+    /// so the other two are told apart by where the text lives: inline text is inside `self`.
+    pub fn as_static(&self) -> Option<&'static str> {
+        if self.0.is_heap_allocated() {
+            return None;
+        }
+        let text = self.0.as_str();
+        let start = self as *const Self as usize;
+        let inline = (start..start + size_of::<Self>()).contains(&(text.as_ptr() as usize));
+        // SAFETY: text that is neither on the heap nor inline is the `&'static str` the string
+        // was built from.
+        (!inline).then(|| unsafe { &*(text as *const str) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SharedString;
+
+    #[test]
+    fn only_text_written_in_the_source_is_static() {
+        assert_eq!(SharedString::new_static("send").as_static(), Some("send"));
+        assert_eq!(
+            SharedString::new_static("send").clone().as_static(),
+            Some("send")
+        );
+        assert_eq!(SharedString::new("send").as_static(), None);
+        assert_eq!(
+            SharedString::from("notes/a.md".to_string()).as_static(),
+            None
+        );
+        assert_eq!(SharedString::from("x".repeat(64)).as_static(), None);
+    }
 }
 
 impl JsonSchema for SharedString {

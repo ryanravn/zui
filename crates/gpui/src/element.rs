@@ -225,6 +225,19 @@ impl Display for GlobalElementId {
 }
 
 impl GlobalElementId {
+    /// The names along this path that were written in the source, outermost first. An id built
+    /// at run time, from a path or a title, is left out.
+    pub fn static_names(&self) -> Vec<&'static str> {
+        fn name(id: &ElementId) -> Option<&'static str> {
+            match id {
+                ElementId::Name(name) | ElementId::NamedInteger(name, _) => name.as_static(),
+                ElementId::NamedChild(parent, child) => child.as_static().or_else(|| name(parent)),
+                _ => None,
+            }
+        }
+        self.0.iter().filter_map(name).collect()
+    }
+
     pub(crate) fn accesskit_node_id(&self) -> accesskit::NodeId {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::hash::DefaultHasher::default();
