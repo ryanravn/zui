@@ -19,12 +19,12 @@ use crate::PinchEvent;
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, DispatchPhase,
     Display, Element, ElementId, Entity, EntityId, FocusHandle, Global, GlobalElementId, Hitbox,
-    HitboxBehavior, HitboxId, InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent,
-    KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton,
-    MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
-    MouseUpEvent, Overflow, ParentElement, Pixels, Point, Render, ScrollWheelEvent, SharedString,
-    Size, Style, StyleRefinement, Styled, Task, TooltipId, Visibility, Window, WindowControlArea,
-    point, px, size,
+    HitboxBehavior, HitboxId, InspectorElementId, Interaction, IntoElement, IsZero, KeyContext,
+    KeyDownEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, ModifiersChangedEvent,
+    MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MousePressureEvent, MouseUpEvent, Overflow, ParentElement, Pixels, Point, Render,
+    ScrollWheelEvent, SharedString, Size, Style, StyleRefinement, Styled, Task, TooltipId,
+    Visibility, Window, WindowControlArea, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
@@ -2390,6 +2390,7 @@ impl Interactivity {
                                             }
 
                                             self.paint_mouse_listeners(
+                                                global_id,
                                                 hitbox,
                                                 element_state.as_mut(),
                                                 window,
@@ -2560,6 +2561,7 @@ impl Interactivity {
 
     fn paint_mouse_listeners(
         &mut self,
+        global_id: Option<&GlobalElementId>,
         hitbox: &Hitbox,
         element_state: Option<&mut InteractiveElementState>,
         window: &mut Window,
@@ -2696,8 +2698,16 @@ impl Interactivity {
         let aux_click_listeners = mem::take(&mut self.aux_click_listeners);
         let can_drop_predicate = mem::take(&mut self.can_drop_predicate);
 
+        // Only when somebody listens, so an id path is cloned for nobody otherwise.
+        let interacted = cx
+            .interaction_listener
+            .is_some()
+            .then(|| global_id.cloned())
+            .flatten();
+
         if !drop_listeners.is_empty() {
             let hitbox = hitbox.clone();
+            let interacted = interacted.clone();
             window.on_mouse_event({
                 move |_: &MouseUpEvent, phase, window, cx| {
                     if let Some(drag) = &cx.active_drag
@@ -2718,6 +2728,7 @@ impl Interactivity {
                                 }
 
                                 if can_drop {
+                                    cx.interacted(Interaction::Drop, interacted.as_ref());
                                     listener(drag.value.as_ref(), window, cx);
                                     window.refresh();
                                     cx.stop_propagation();
@@ -2767,6 +2778,7 @@ impl Interactivity {
                 window.on_mouse_event({
                     let pending_mouse_down = pending_mouse_down.clone();
                     let hitbox = hitbox.clone();
+                    let interacted = interacted.clone();
                     move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             return;
@@ -2781,6 +2793,7 @@ impl Interactivity {
                         {
                             *clicked_state.borrow_mut() = ElementClickedState::default();
                             let cursor_offset = event.position - hitbox.origin;
+                            cx.interacted(Interaction::Drag, interacted.as_ref());
                             let drag =
                                 (drag_listener)(drag_value.as_ref(), cursor_offset, window, cx);
                             cx.active_drag = Some(AnyDrag {
@@ -2824,6 +2837,7 @@ impl Interactivity {
                     window.on_key_event({
                         let click_listeners = click_listeners.clone();
                         let hitbox = hitbox.clone();
+                        let interacted = interacted.clone();
                         move |event: &KeyUpEvent, phase, window, cx| {
                             if phase.bubble() && !window.default_prevented() {
                                 let stroke = &event.keystroke;
@@ -2849,6 +2863,9 @@ impl Interactivity {
                                         bounds: hitbox.bounds,
                                     });
 
+                                    if !click_listeners.is_empty() {
+                                        cx.interacted(Interaction::Click, interacted.as_ref());
+                                    }
                                     for listener in &click_listeners {
                                         listener(&click_event, window, cx);
                                     }
@@ -2895,6 +2912,13 @@ impl Interactivity {
                                     up: event.clone(),
                                 });
 
+                                let heard = match btn {
+                                    MouseButton::Left => &click_listeners,
+                                    _ => &aux_click_listeners,
+                                };
+                                if !heard.is_empty() {
+                                    cx.interacted(Interaction::Click, interacted.as_ref());
+                                }
                                 match btn {
                                     MouseButton::Left => {
                                         for listener in &click_listeners {
