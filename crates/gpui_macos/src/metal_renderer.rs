@@ -2500,6 +2500,253 @@ mod backdrop_blur_tests {
     }
 
     #[test]
+    fn rounded_clip_cuts_corners_with_an_antialiased_edge() {
+        assert!(
+            metal::Device::system_default().is_some(),
+            "requires Metal GPU"
+        );
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        // A white quad over the whole view, clipped to a 40x40 rounded
+        // rectangle at (10, 10) with 12px corners, on a black backdrop.
+        let mut paint = |clip: bool| {
+            let mut scene = Scene::default();
+            push_quad(&mut scene, viewport(), 0.0);
+            scene.insert_primitive(Quad {
+                order: 0,
+                border_style: Default::default(),
+                bounds: viewport(),
+                content_mask: ContentMask { bounds: viewport() },
+                background: solid_background(Hsla {
+                    h: 0.,
+                    s: 0.,
+                    l: 1.,
+                    a: 1.,
+                }),
+                border_color: transparent_black(),
+                corner_radii: Corners::default(),
+                border_widths: Edges::default(),
+                fade: if clip {
+                    gpui::EdgeFadeParams {
+                        clip_left: 10.,
+                        clip_top: 10.,
+                        clip_right: 50.,
+                        clip_bottom: 50.,
+                        clip_radius: 12.,
+                        ..Default::default()
+                    }
+                } else {
+                    gpui::EdgeFadeParams::default()
+                },
+            });
+            scene.finish();
+            renderer
+                .render_scene_to_image(&scene, size(DevicePixels(VIEW_W), DevicePixels(VIEW_H)))
+                .unwrap()
+        };
+        let unclipped = paint(false);
+        assert_eq!(unclipped.get_pixel(5, 5)[0], 255, "a zeroed clip is a no-op");
+        let clipped = paint(true);
+        // Outside the rectangle, and inside its bounds but past a corner arc.
+        assert_eq!(clipped.get_pixel(5, 30)[0], 0);
+        assert_eq!(clipped.get_pixel(10, 10)[0], 0);
+        assert_eq!(clipped.get_pixel(49, 49)[0], 0);
+        // Straight edges and the body are untouched.
+        assert_eq!(clipped.get_pixel(30, 30)[0], 255);
+        assert_eq!(clipped.get_pixel(11, 30)[0], 255);
+        assert_eq!(clipped.get_pixel(30, 48)[0], 255);
+        // Along the arc the edge is antialiased, not stair-stepped: some
+        // pixel on the 45° diagonal is partially covered.
+        assert!(
+            (10..20).any(|i| {
+                let value = clipped.get_pixel(i, i)[0];
+                value > 0 && value < 255
+            }),
+            "the corner arc has a soft edge"
+        );
+    }
+
+    #[test]
+    fn monochrome_fade_varies_within_a_glyph_and_moves_continuously() {
+        use gpui::{
+            EdgeFadeParams, MonochromeSprite, PlatformAtlas, RenderSvgParams, TransformationMatrix,
+        };
+        use std::borrow::Cow;
+        assert!(
+            metal::Device::system_default().is_some(),
+            "requires Metal GPU"
+        );
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        let tile_size = size(DevicePixels(32), DevicePixels(16));
+        let tile = renderer
+            .sprite_atlas()
+            .get_or_insert_with(
+                &RenderSvgParams {
+                    path: "fade-test-mask".into(),
+                    size: tile_size,
+                }
+                .into(),
+                &mut || Ok(Some((tile_size, Cow::Owned(vec![255; 32 * 16])))),
+            )
+            .unwrap()
+            .unwrap();
+        let mut paint = |edge: f32, band: f32| {
+            let mut scene = Scene::default();
+            push_quad(&mut scene, viewport(), 0.0);
+            // A solid glyph-sized mask isolates the opacity ramp from glyph
+            // shape and antialiasing. A whole-glyph fade cannot pass this.
+            scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                pad: 0,
+                bounds: bounds(20., 20., 32., 16.),
+                content_mask: ContentMask { bounds: viewport() },
+                color: Hsla {
+                    h: 0.,
+                    s: 0.,
+                    l: 1.,
+                    a: 1.,
+                },
+                tile,
+                transformation: TransformationMatrix::unit(),
+                blur: 0.0,
+                pad2: 0.0,
+                fade: EdgeFadeParams {
+                    right_x: edge,
+                    band_right: band,
+                    ..Default::default()
+                },
+            });
+            scene.finish();
+            renderer
+                .render_scene_to_image(&scene, size(DevicePixels(VIEW_W), DevicePixels(VIEW_H)))
+                .unwrap()
+        };
+        let plain = paint(52., 0.);
+        assert_eq!(plain.get_pixel(40, 28)[0], 255);
+        let faded = paint(52., 20.);
+        for x in 33..51 {
+            let expected = (((52. - (x as f32 + 0.5)) / 20.).powi(2) * 255.).round() as i32;
+            assert!(
+                (faded.get_pixel(x, 28)[0] as i32 - expected).abs() <= 2,
+                "x={x}"
+            );
+        }
+        let shifted = paint(52.5, 20.);
+        for x in 33..51 {
+            let delta = shifted.get_pixel(x, 28)[0] as i32 - faded.get_pixel(x, 28)[0] as i32;
+            assert!(
+                (0..=14).contains(&delta),
+                "discontinuous fade at x={x}: {delta}"
+            );
+        }
+    }
+
+    #[test]
+    fn image_alpha_mask_matches_reference_and_reuses_texture_across_frames() {
+        use gpui::{ImageAlphaMaskParams, PlatformAtlas, RenderImage, RenderImageParams};
+        use std::borrow::Cow;
+        assert!(
+            metal::Device::system_default().is_some(),
+            "requires Metal GPU"
+        );
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        // BGRA source with partial alpha, so this also covers source-alpha and
+        // color preservation rather than only an opaque white texture.
+        let source = RenderImage::new([image::Frame::new(RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([79, 151, 233, 180]),
+        ))]);
+        let key = RenderImageParams {
+            image_id: source.id,
+            frame_index: 0,
+        }
+        .into();
+        let tile = renderer
+            .sprite_atlas()
+            .get_or_insert_with(&key, &mut || {
+                Ok(Some((
+                    source.size(0),
+                    Cow::Borrowed(source.as_bytes(0).unwrap()),
+                )))
+            })
+            .unwrap()
+            .unwrap();
+        let mut paint = |alpha_mask| {
+            let mut scene = Scene::default();
+            push_quad(&mut scene, viewport(), 0.0);
+            scene.insert_primitive(PolychromeSprite {
+                order: 0,
+                pad: 0,
+                grayscale: false.into(),
+                opacity: 0.75,
+                bounds: viewport(),
+                content_mask: ContentMask { bounds: viewport() },
+                corner_radii: Default::default(),
+                fade: Default::default(),
+                alpha_mask,
+                tile,
+            });
+            scene.finish();
+            assert_eq!(scene.polychrome_sprites.len(), 1);
+            let cached = renderer
+                .sprite_atlas()
+                .get_or_insert_with(&key, &mut || panic!("mask geometry reuploaded the image"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(cached, tile);
+            renderer
+                .render_scene_to_image(&scene, size(DevicePixels(VIEW_W), DevicePixels(VIEW_H)))
+                .unwrap()
+        };
+        let baseline = paint(ImageAlphaMaskParams::default());
+        for (left, top, width, radius, feather) in [
+            (100.0, 360.0, 440.0, 26.0, 220.0),
+            (212.25, 352.5, 260.0, 26.0, 220.0),
+            (40.5, 300.25, 300.0, 13.0, 120.0),
+            (0.0, 420.0, 600.0, 52.0, 240.0),
+        ] {
+            let mask = ImageAlphaMaskParams {
+                bounds: bounds(left, top, width, 124.0),
+                radius,
+                feather,
+                clearance: 8.0,
+                bottom_y: 480.0,
+                bottom_feather: 96.8,
+                pad: 0.0,
+            };
+            let actual = paint(mask);
+            let smooth = |v: f32| {
+                let t = v.clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+            for y in 0..VIEW_H as u32 {
+                for x in 0..VIEW_W as u32 {
+                    let qx = (x as f32 + 0.5 - left - width * 0.5).abs() - width * 0.5 + radius;
+                    let qy = (y as f32 + 0.5 - top - 62.0).abs() - 62.0 + radius;
+                    let distance = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+                    let alpha =
+                        smooth((distance - 8.0) / feather).min(smooth((479.5 - y as f32) / 96.8));
+                    for channel in 0..3 {
+                        let expected = baseline.get_pixel(x, y)[channel] as f32 * alpha;
+                        assert!(
+                            (actual.get_pixel(x, y)[channel] as f32 - expected).abs() <= 2.0,
+                            "GPU/reference mismatch at {x},{y} channel {channel}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            paint(ImageAlphaMaskParams::default()),
+            baseline,
+            "disabling mask must restore ordinary image exactly"
+        );
+    }
+
+    #[test]
     fn blur_preserves_linear_gradient() {
         if metal::Device::system_default().is_none() {
             return;

@@ -704,6 +704,11 @@ pub struct EdgeFade {
     pub band_top: Option<Pixels>,
     /// Per-edge override of [`Self::band`] for the bottom edge.
     pub band_bottom: Option<Pixels>,
+    /// Per-edge override of [`Self::band`] for the left edge. A scroll strip
+    /// can grow each side's ramp with the content hidden past it.
+    pub band_left: Option<Pixels>,
+    /// Per-edge override of [`Self::band`] for the right edge.
+    pub band_right: Option<Pixels>,
     /// Fade primitives approaching the region's top edge.
     pub top: bool,
     /// Fade primitives approaching the region's bottom edge.
@@ -721,6 +726,14 @@ impl EdgeFade {
 
     fn bottom_band(&self) -> f32 {
         self.band_bottom.unwrap_or(self.band).0.max(1.0)
+    }
+
+    fn left_band(&self) -> f32 {
+        self.band_left.unwrap_or(self.band).0.max(1.0)
+    }
+
+    fn right_band(&self) -> f32 {
+        self.band_right.unwrap_or(self.band).0.max(1.0)
     }
 }
 
@@ -1074,6 +1087,8 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) edge_fade: Option<EdgeFade>,
+    /// The active [`Window::with_rounded_clip`] scope: bounds and radius.
+    pub(crate) rounded_clip: Option<(Bounds<Pixels>, Pixels)>,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
@@ -1796,6 +1811,7 @@ impl Window {
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             edge_fade: None,
+            rounded_clip: None,
             requested_autoscroll: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -2904,6 +2920,11 @@ impl Window {
         self.platform_window.enable_scene_overlay()
     }
 
+    /// The composition layer native children mount into, when supported.
+    pub fn native_composition(&self) -> Option<crate::NativeComposition> {
+        self.platform_window.native_composition()
+    }
+
     /// Schedule a native-view update from an element's paint pass. Painting
     /// can run solely to refresh input hit testing, without presenting a frame.
     /// These updates run only when the corresponding scene reaches the screen,
@@ -3514,9 +3535,9 @@ impl Window {
     /// Executes the provided function with a vertical [`EdgeFade`] applied:
     /// every primitive painted inside is additionally faded by its vertical
     /// position — full alpha in the region's body, ramping to zero across
-    /// `fade.band` at each active edge. Granularity is per-primitive (each
-    /// quad/glyph/sprite takes the ramp value at its own position), which
-    /// reads as a smooth gradient for text and small marks.
+    /// `fade.band` at each active edge. Quads, text glyphs, and images evaluate
+    /// the ramp per fragment, so even a glyph crossing an edge fades smoothly.
+    /// Paths, decorations, and SVG icons retain conservative primitive opacity.
     pub fn with_edge_fade<R>(
         &mut self,
         fade: Option<EdgeFade>,
@@ -3642,7 +3663,6 @@ impl Window {
         let Some(fade) = &self.edge_fade else {
             return opacity;
         };
-        let band = fade.band.0.max(1.0);
         let mut ramp: f32 = 1.0;
         if fade.top {
             ramp = ramp.min(((center.y.0 - fade.bounds.top().0) / fade.top_band()).clamp(0.0, 1.0));
@@ -3652,10 +3672,12 @@ impl Window {
                 .min(((fade.bounds.bottom().0 - center.y.0) / fade.bottom_band()).clamp(0.0, 1.0));
         }
         if fade.left {
-            ramp = ramp.min(((center.x.0 - fade.bounds.left().0) / band).clamp(0.0, 1.0));
+            ramp = ramp
+                .min(((center.x.0 - fade.bounds.left().0) / fade.left_band()).clamp(0.0, 1.0));
         }
         if fade.right {
-            ramp = ramp.min(((fade.bounds.right().0 - center.x.0) / band).clamp(0.0, 1.0));
+            ramp = ramp
+                .min(((fade.bounds.right().0 - center.x.0) / fade.right_band()).clamp(0.0, 1.0));
         }
         // Quadratic ease-in: a linear ramp reads weak over a wide band —
         // content sliding under glass chrome stayed half-visible for most of
@@ -3676,7 +3698,6 @@ impl Window {
         let Some(fade) = &self.edge_fade else {
             return opacity;
         };
-        let band = fade.band.0.max(1.0);
         let mut ramp: f32 = 1.0;
         if fade.top {
             ramp = ramp
@@ -3688,29 +3709,42 @@ impl Window {
             );
         }
         if fade.left {
-            ramp = ramp.min(((bounds.left().0 - fade.bounds.left().0) / band).clamp(0.0, 1.0));
+            ramp = ramp
+                .min(((bounds.left().0 - fade.bounds.left().0) / fade.left_band()).clamp(0.0, 1.0));
         }
         if fade.right {
-            ramp = ramp.min(((fade.bounds.right().0 - bounds.right().0) / band).clamp(0.0, 1.0));
+            ramp = ramp.min(
+                ((fade.bounds.right().0 - bounds.right().0) / fade.right_band()).clamp(0.0, 1.0),
+            );
         }
         // Quadratic ease-in — see element_opacity_at.
         opacity * ramp * ramp
     }
 
-    /// The active [`EdgeFade`] scope as device-pixel shader params
-    /// ([`crate::EdgeFadeParams`]) — zeroed when no scope (or no active
-    /// edge) exists. Quads and polychrome sprites carry these into the
-    /// fragment shader for a TRUE per-pixel fade, all four edges (glyphs
-    /// keep their CPU-side per-glyph curve).
+    /// The active [`EdgeFade`] and rounded-clip scopes as device-pixel
+    /// shader params ([`crate::EdgeFadeParams`]) — zeroed when neither
+    /// exists. Quads, sprites and glyphs carry these into the fragment
+    /// shader for a TRUE per-pixel fade and clip.
     fn scaled_edge_fade(&self) -> crate::EdgeFadeParams {
+        let scale = self.scale_factor();
+        let mut params = self.scaled_fade_ramp(scale);
+        if let Some((bounds, radius)) = self.rounded_clip {
+            params.clip_left = bounds.left().0 * scale;
+            params.clip_top = bounds.top().0 * scale;
+            params.clip_right = bounds.right().0 * scale;
+            params.clip_bottom = bounds.bottom().0 * scale;
+            params.clip_radius = radius.0 * scale;
+        }
+        params
+    }
+
+    fn scaled_fade_ramp(&self, scale: f32) -> crate::EdgeFadeParams {
         let Some(fade) = &self.edge_fade else {
             return Default::default();
         };
         if !(fade.top || fade.bottom || fade.left || fade.right) {
             return Default::default();
         }
-        let scale = self.scale_factor();
-        let band = fade.band.0.max(1.0);
         crate::EdgeFadeParams {
             top_y: fade.bounds.top().0 * scale,
             bottom_y: fade.bounds.bottom().0 * scale,
@@ -3726,9 +3760,39 @@ impl Window {
             },
             left_x: fade.bounds.left().0 * scale,
             right_x: fade.bounds.right().0 * scale,
-            band_left: if fade.left { band * scale } else { 0.0 },
-            band_right: if fade.right { band * scale } else { 0.0 },
+            band_left: if fade.left {
+                fade.left_band() * scale
+            } else {
+                0.0
+            },
+            band_right: if fade.right {
+                fade.right_band() * scale
+            } else {
+                0.0
+            },
+            ..Default::default()
         }
+    }
+
+    /// Executes `f` with painting clipped to `bounds` with rounded corners
+    /// of `radius`: the rectangular content mask is narrowed to `bounds`,
+    /// and quads, glyphs, images and SVG icons are additionally clipped to
+    /// the rounded corners per pixel, with an antialiased edge. Content
+    /// scrolling inside a rounded card then never shows past its corners —
+    /// which a painted corner cover can't do over a translucent backdrop.
+    /// Paths, underlines and shadows keep the rectangular clip only. The
+    /// innermost scope wins; it composes with [`Self::with_edge_fade`].
+    pub fn with_rounded_clip<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        radius: Pixels,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        let previous = self.rounded_clip.replace((bounds, radius));
+        let result = self.with_content_mask(Some(ContentMask { bounds }), f);
+        self.rounded_clip = previous;
+        result
     }
 
     /// Obtain the current content mask. This method should only be called during element drawing.
@@ -4067,10 +4131,12 @@ impl Window {
 
     /// Paint a within-window backdrop blur: everything already painted
     /// beneath `bounds` is snapshotted and painted back gaussian-blurred
-    /// inside the rounded rect (frosted-glass popovers). macOS Metal only —
-    /// other renderers ignore it, so callers keep a translucent fill over it
-    /// and the fallback is merely unblurred. Content painted AFTER this call
+    /// inside the rounded rect (frosted-glass popovers). Supported by Metal,
+    /// wgpu, and Windows DirectX. Callers can keep a translucent fill over it
+    /// for renderers without blur support. Content painted AFTER this call
     /// composites on top of the blur.
+    /// Give nested panels distinct [`Self::paint_layer`] scopes so each blur
+    /// captures the content beneath its own draw order.
     pub fn paint_backdrop_blur(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -4306,10 +4372,7 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
-        let element_opacity = self.element_opacity_for_bounds(&Bounds {
-            origin,
-            size: size(font_size * 0.6, font_size),
-        });
+        let element_opacity = self.element_opacity();
         let scale_factor = self.scale_factor();
         let glyph_origin = origin.scale(scale_factor);
 
@@ -4361,6 +4424,9 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation: TransformationMatrix::unit(),
+                    fade: self.scaled_edge_fade(),
+                    blur: 0.0,
+                    pad2: 0.0,
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -4371,6 +4437,9 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation: TransformationMatrix::unit(),
+                    fade: self.scaled_edge_fade(),
+                    blur: 0.0,
+                    pad2: 0.0,
                 });
             }
         }
@@ -4394,6 +4463,100 @@ impl Window {
         };
 
         mode == TextRenderingMode::Subpixel
+    }
+
+    /// Paints a monochrome glyph like [`Self::paint_glyph`], with a
+    /// [`TransformationMatrix`] applied at composite time (device-pixel
+    /// space — e.g. scale or rotate about the glyph's center) and an
+    /// optional gaussian `blur` (sigma, logical pixels).
+    ///
+    /// Always renders through the plain-alpha pipeline: subpixel RGB masks
+    /// cannot be transformed or blurred. The glyph rasterizes once at
+    /// `font_size`; motion belongs in the matrix, so animating it never
+    /// grows the atlas.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_glyph_transformed(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        transformation: TransformationMatrix,
+        blur: Pixels,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        let element_opacity = self.element_opacity();
+        let scale_factor = self.scale_factor();
+        let glyph_origin = origin.scale(scale_factor);
+
+        let quantized_origin = Point::new(
+            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                / SUBPIXEL_VARIANTS_X as f32,
+            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+                / SUBPIXEL_VARIANTS_Y as f32,
+        );
+        let subpixel_variant = Point::new(
+            (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+        );
+        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+        let dilation = self.text_system().glyph_dilation_for_color(color);
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant,
+            scale_factor,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation,
+        };
+
+        let raster_bounds = self.text_system().raster_bounds(&params)?;
+        if !raster_bounds.is_zero() {
+            let tile = self
+                .sprite_atlas
+                .get_or_insert_with(&params.clone().into(), &mut || {
+                    let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+                    Ok(Some((size, Cow::Owned(bytes))))
+                })?
+                .expect("Callback above only errors or returns Some");
+            let blur = (blur.0 * scale_factor).max(0.0);
+            // The shaders re-derive this inflation from `blur` to map the
+            // quad onto the tile, so the two must stay in lockstep.
+            let blur_pad = ScaledPixels(3.0 * blur);
+            let glyph_bounds = Bounds {
+                origin: integer_origin + raster_bounds.origin.map(Into::into),
+                size: tile.bounds.size.map(Into::into),
+            };
+            let bounds = Bounds {
+                origin: point(
+                    glyph_bounds.origin.x - blur_pad,
+                    glyph_bounds.origin.y - blur_pad,
+                ),
+                size: size(
+                    glyph_bounds.size.width + blur_pad + blur_pad,
+                    glyph_bounds.size.height + blur_pad + blur_pad,
+                ),
+            };
+            let content_mask = self.snapped_content_mask();
+            self.next_frame.scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                pad: 0,
+                bounds,
+                content_mask,
+                color: color.opacity(element_opacity),
+                tile,
+                transformation,
+                fade: self.scaled_edge_fade(),
+                blur,
+                pad2: 0.0,
+            });
+        }
+        Ok(())
     }
 
     /// Paints an emoji glyph into the scene for the next frame at the current z-index.
@@ -4448,6 +4611,7 @@ impl Window {
                 order: 0,
                 pad: 0,
                 grayscale: false.into(),
+                alpha_mask: Default::default(),
                 bounds,
                 corner_radii: Default::default(),
                 content_mask,
@@ -4473,7 +4637,12 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
-        let element_opacity = self.element_opacity_for_bounds(&bounds);
+        // Icons fade per pixel in the fragment shader, like quads: a uniform
+        // per-sprite opacity snapped a whole icon to near-zero the moment its
+        // leading edge entered the band. The ramp is 0 at the region edge, so
+        // a clipped icon still never shows a cut.
+        let element_opacity = self.element_opacity();
+        let fade = self.scaled_edge_fade();
         let bounds = self.snap_bounds(bounds);
 
         let params = RenderSvgParams {
@@ -4519,6 +4688,9 @@ impl Window {
             color: color.opacity(element_opacity),
             tile,
             transformation,
+            fade,
+            blur: 0.0,
+            pad2: 0.0,
         });
 
         Ok(())
@@ -4554,6 +4726,30 @@ impl Window {
         data: Arc<RenderImage>,
         frame_index: usize,
         grayscale: bool,
+    ) -> Result<()> {
+        self.paint_image_fitted_masked(
+            visible,
+            fitted,
+            corner_radii,
+            data,
+            frame_index,
+            grayscale,
+            None,
+        )
+    }
+
+    /// Paint a fitted image with an optional window-space alpha exclusion.
+    /// Geometry changes reuse the existing atlas tile; no image rasterization
+    /// or texture upload is needed to move or resize the mask.
+    pub fn paint_image_fitted_masked(
+        &mut self,
+        visible: Bounds<Pixels>,
+        fitted: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        alpha_mask: Option<crate::ImageAlphaMask>,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
@@ -4609,6 +4805,9 @@ impl Window {
             order: 0,
             pad: 0,
             grayscale: grayscale.into(),
+            alpha_mask: alpha_mask
+                .map(|mask| mask.scale(self.scale_factor()))
+                .unwrap_or_default(),
             bounds,
             content_mask,
             corner_radii,

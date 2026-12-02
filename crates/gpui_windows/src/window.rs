@@ -1832,3 +1832,14 @@ mod tests {
         );
     }
 }
+
+/// Move keyboard focus back to the GPUI window when one of its native
+/// children (an embedded WebView2) holds it.
+pub(crate) fn reclaim_focus_from_native_child(hwnd: HWND) {
+    unsafe {
+        let focus = GetFocus();
+        if !focus.is_invalid() && focus != hwnd && IsChild(hwnd, focus).as_bool() {
+            let _ = SetFocus(Some(hwnd));
+        }
+    }
+}

@@ -421,8 +421,8 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> Option<isize> {
         unsafe { SetCapture(handle) };
-        // A press on GPUI content takes the keyboard from a native child: a child window keeps
-        // the focus when its parent is clicked.
+        // Pressing GPUI content takes the keyboard from an embedded native
+        // child; a press the app forwards to that child refocuses it.
         reclaim_focus_from_native_child(handle);
 
         let Some(mut func) = self.state.callbacks.input.take() else {
